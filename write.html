@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Write a letter</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #000; color: #eef3fb; font-family: "Avenir Next", "Segoe UI", sans-serif; min-height: 100vh; padding: 32px 16px 60px; }
+  main { max-width: 560px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  h1 { font-size: 1.2rem; font-weight: 600; }
+  p, label { font-size: 0.85rem; color: #aebbd0; line-height: 1.5; }
+  form { display: flex; flex-direction: column; gap: 12px; }
+  input { width: 100%; background: #0d121c; color: #eef3fb; border: 1px solid #2a3346; border-radius: 8px; padding: 10px 12px; font-size: 16px; margin-top: 4px; }
+  button { cursor: pointer; font: inherit; border-radius: 999px; border: 1px solid #2a3346; background: #121a29; color: #eef3fb; padding: 10px 18px; }
+  .primary { background: #a8304a; border-color: #a8304a; font-weight: 600; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .paper { background: #fbf6ea; border-radius: 6px; padding: 28px; font-family: "Iowan Old Style", Palatino, Georgia, serif; }
+  .paper textarea, .paper input { background: transparent; border: none; outline: none; color: #3b2f2a; font-family: inherit; font-size: 1.1rem; line-height: 1.75; width: 100%; padding: 0; margin: 0; }
+  .paper textarea { min-height: 300px; resize: vertical; }
+  .paper input { text-align: right; font-style: italic; margin-top: 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between; }
+  .row input[type="datetime-local"] { width: auto; margin: 0; }
+  .row input[type="checkbox"] { width: auto; margin: 0 6px 0 0; }
+  .card { border: 1px solid #222b3d; border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+  .card .text { color: #eef3fb; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow: hidden; }
+  .card button { padding: 5px 12px; font-size: 0.75rem; }
+  #status { min-height: 1.4em; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Write a letter ♥</h1>
+  <p id="status" role="status"></p>
+
+  <form id="setup" class="hidden">
+    <p>One-time setup for this browser. These three values stay on this device.</p>
+    <label>Database URL<input name="db" required placeholder="https://....firebaseio.com or ....firebasedatabase.app"></label>
+    <label>Web API key<input name="key" required></label>
+    <label>Mailbox code<input name="box" required></label>
+    <button class="primary">Save</button>
+  </form>
+
+  <form id="login" class="hidden">
+    <label>Email<input name="email" type="email" required autocomplete="username"></label>
+    <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+    <button class="primary">Sign in</button>
+    <button type="button" id="change-setup">Change setup</button>
+  </form>
+
+  <div id="desk" class="hidden" style="display:flex;flex-direction:column;gap:16px">
+    <form id="compose">
+      <div class="paper">
+        <textarea id="text" maxlength="4000" required placeholder="Dear Sophie,"></textarea>
+        <input id="sign" maxlength="100" placeholder="Love, Krish">
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="later">Schedule for later</label>
+        <input type="datetime-local" id="when" class="hidden" aria-label="Delivery time">
+        <button class="primary" id="send">Send</button>
+      </div>
+      <p id="when-note" class="hidden">The time is in this device's time zone.</p>
+    </form>
+    <div class="row"><h1>Sent</h1><span><button type="button" id="refresh">Refresh</button> <button type="button" id="signout">Sign out</button></span></div>
+    <div id="sent" style="display:flex;flex-direction:column;gap:10px"></div>
+  </div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const read = (k) => JSON.parse(localStorage.getItem(k) || "null");
+  let setup = read("letterSetup");
+  let idToken = null, tokenExpires = 0;
+
+  const say = (msg) => { $("status").textContent = msg; };
+  function screen(name) {
+    ["setup", "login", "desk"].forEach((n) => $(n).classList.toggle("hidden", n !== name));
+  }
+
+  async function token() {
+    if (idToken && Date.now() < tokenExpires) return idToken;
+    const refresh = localStorage.getItem("letterRefresh");
+    if (!refresh) throw new Error("Please sign in.");
+    const res = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(setup.key)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh })
+    });
+    if (!res.ok) { localStorage.removeItem("letterRefresh"); screen("login"); throw new Error("Please sign in again."); }
+    const data = await res.json();
+    idToken = data.id_token;
+    tokenExpires = Date.now() + (Number(data.expires_in) - 60) * 1000;
+    return idToken;
+  }
+
+  async function api(path, options = {}) {
+    const auth = await token();
+    const res = await fetch(`${setup.db}/boxes/${setup.box}${path}.json?auth=${auth}`, options);
+    if (res.status === 401) throw new Error("The database refused. Check the rules, your user ID in them, and the mailbox code.");
+    if (!res.ok) throw new Error(`Database error ${res.status}. Check the database URL.`);
+    return res.json();
+  }
+
+  const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+  async function loadSent() {
+    const data = (await api("")) || {};
+    const receipts = data.receipts || {};
+    const items = Object.entries(data.letters || {}).sort((a, b) => b[1].createdAt - a[1].createdAt);
+    $("sent").replaceChildren(...items.map(([id, l]) => {
+      const card = document.createElement("div");
+      card.className = "card";
+      const text = document.createElement("p");
+      text.className = "text";
+      text.textContent = l.text;
+      const state = document.createElement("p");
+      state.textContent = receipts[id] ? `♥ Opened ${when(receipts[id])}`
+        : l.sendAt > Date.now() ? `Scheduled for ${when(l.sendAt)}`
+        : `Sent ${when(l.createdAt)} · not opened yet`;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.textContent = "Delete";
+      del.addEventListener("click", async () => {
+        if (!confirm("Delete this letter? It also leaves her letter box and can't be recovered.")) return;
+        try {
+          await api("", {
+            method: "PATCH",
+            body: JSON.stringify({ [`letters/${id}`]: null, [`index/${id}`]: null, [`receipts/${id}`]: null })
+          });
+          await loadSent();
+          say("Deleted.");
+        } catch (e) { say(e.message); }
+      });
+      const row = document.createElement("div");
+      row.className = "row";
+      row.append(state, del);
+      card.append(text, row);
+      return card;
+    }));
+    if (!items.length) $("sent").textContent = "Nothing yet.";
+  }
+
+  async function openDesk() {
+    screen("desk");
+    try { await loadSent(); } catch (e) { say(e.message); }
+  }
+
+  $("setup").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    setup = { db: f.db.value.trim().replace(/\/+$/, ""), key: f.key.value.trim(), box: f.box.value.trim() };
+    if (!/^https:\/\/[^/]+\.(firebaseio\.com|firebasedatabase\.app)$/.test(setup.db)) return say("That database URL doesn't look right.");
+    localStorage.setItem("letterSetup", JSON.stringify(setup));
+    say("");
+    screen("login");
+  });
+
+  $("login").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    say("Signing in…");
+    try {
+      const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(setup.key)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: f.email.value, password: f.password.value, returnSecureToken: true })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(`Couldn't sign in (${data.error?.message || res.status}).`);
+      idToken = data.idToken;
+      tokenExpires = Date.now() + (Number(data.expiresIn) - 60) * 1000;
+      localStorage.setItem("letterRefresh", data.refreshToken);
+      f.password.value = "";
+      say("");
+      openDesk();
+    } catch (err) { say(err.message); }
+  });
+
+  $("change-setup").addEventListener("click", () => {
+    const f = $("setup").elements;
+    if (setup) { f.db.value = setup.db; f.key.value = setup.key; f.box.value = setup.box; }
+    screen("setup");
+  });
+
+  $("later").addEventListener("change", () => {
+    const on = $("later").checked;
+    $("when").classList.toggle("hidden", !on);
+    $("when-note").classList.toggle("hidden", !on);
+    $("when").required = on;
+    $("send").textContent = on ? "Schedule" : "Send";
+  });
+
+  // Keep an unfinished letter if the page is closed
+  ["text", "sign"].forEach((id) => {
+    $(id).value = localStorage.getItem("letterDraft_" + id) || "";
+    $(id).addEventListener("input", () => localStorage.setItem("letterDraft_" + id, $(id).value));
+  });
+
+  $("compose").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = $("text").value.trim();
+    if (!text) return;
+    // "Now" is backdated two minutes so her clock margin never delays it
+    const sendAt = $("later").checked ? new Date($("when").value).getTime() : Date.now() - 120000;
+    if ($("later").checked && !(sendAt > Date.now())) return say("Pick a time in the future.");
+    $("send").disabled = true;
+    try {
+      const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+      // The letter and its index entry are written together
+      await api("", {
+        method: "PATCH",
+        body: JSON.stringify({
+          [`letters/${id}`]: { text, sign: $("sign").value.trim(), sendAt, createdAt: { ".sv": "timestamp" } },
+          [`index/${id}`]: sendAt
+        })
+      });
+      say($("later").checked ? `Scheduled for ${when(sendAt)} ♥` : "Sent ♥");
+      $("text").value = "";
+      localStorage.removeItem("letterDraft_text");
+      await loadSent();
+    } catch (err) { say(err.message); }
+    $("send").disabled = false;
+  });
+
+  $("refresh").addEventListener("click", () => loadSent().then(() => say("Updated.")).catch((e) => say(e.message)));
+  $("signout").addEventListener("click", () => {
+    localStorage.removeItem("letterRefresh");
+    idToken = null;
+    screen("login");
+  });
+
+  if (!setup) screen("setup");
+  else if (localStorage.getItem("letterRefresh")) openDesk();
+  else screen("login");
+</script>
+</body>
+</html>
